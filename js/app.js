@@ -1,7 +1,9 @@
 /* Ristorante Alfredo – app logic. Plain JS, no dependencies, works offline. */
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
+const isOther = r => r && r.kind === 'other';
+const meals = () => S.recipes.filter(r => !isOther(r));
 const DAY = 86400000;
 const DEFAULT_ON = NUTRIENT_KEYS.filter(k => k !== 'omega3');
 
@@ -329,7 +331,7 @@ function lastEatenMap() {
 function rankRecipes() {
   const needs = computeNeeds(), last = lastEatenMap();
   const now = Date.now();
-  const ranked = S.recipes.map(r => {
+  const ranked = meals().map(r => {
     const serv = Math.max(1, Number(r.servings) || 1);
     const nut = recipeNutrition(r, 1 / serv).n;
     let score = 0; const contrib = [];
@@ -479,16 +481,17 @@ function renderHome(view) {
   }
   const { ranked, hasScore } = rankRecipes();
   let pool = ranked.filter(x => !S.skipped.ids.includes(x.r.id));
-  if (!pool.length) { S.skipped.ids = []; save('skipped'); pool = ranked; }
+  if (!pool.length && ranked.length) { S.skipped.ids = []; save('skipped'); pool = ranked; }
   const top = pool[0];
-  const r = top.r;
+  const r = top ? top.r : null;
   const last = lastEatenMap();
-  let reason;
-  if (hasScore && top.score > 0.0005) {
+  let reason = '';
+  if (!top) {}
+  else if (hasScore && top.score > 0.0005) {
     reason = `<div class="hero-chips">${top.contrib.slice(0, 3).map(c => `<span class="chip">${esc(nutName(c.k))} <b>${fmt(Math.min(c.pct, 9.99) * 100, 0)} %</b></span>`).join('')}</div>
       <div class="hero-note">${esc(t('ofWeekly'))} · ${esc(t('todaysPickSub'))}</div>`;
   } else {
-    const anyData = S.recipes.some(x => Object.keys(recipeNutrition(x).n).length);
+    const anyData = meals().some(x => Object.keys(recipeNutrition(x).n).length);
     reason = `<div class="hero-note">${esc(anyData ? t('todaysPickFallback') : t('todaysPickNoData'))}</div>`;
   }
   const rows = [];
@@ -497,7 +500,9 @@ function renderHome(view) {
   const favs = S.recipes.filter(x => x.fav);
   if (favs.length) rows.push([t('rowFavorites'), favs]);
   const weekAgo = Date.now() - 7 * DAY;
-  const notInAWhile = S.recipes.filter(x => !last[x.id] || last[x.id] < weekAgo).sort((a, b) => (last[a.id] || 0) - (last[b.id] || 0));
+  const others = S.recipes.filter(isOther).sort((a, b) => b.createdAt - a.createdAt);
+  if (others.length) rows.push([t('rowOther'), others]);
+  const notInAWhile = meals().filter(x => !last[x.id] || last[x.id] < weekAgo).sort((a, b) => (last[a.id] || 0) - (last[b.id] || 0));
   if (notInAWhile.length) rows.push([t('rowNotInAWhile'), notInAWhile, true]);
   const recent = S.recipes.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 12);
   rows.push([t('rowRecent'), recent]);
@@ -506,12 +511,12 @@ function renderHome(view) {
   Object.keys(tagCount).sort((a, b) => tagCount[b] - tagCount[a] || a.localeCompare(b)).forEach(tg => rows.push([tg, S.recipes.filter(x => (x.tags || []).includes(tg))]));
 
   view.innerHTML = `
-    <section class="hero">
+    ${r ? `<section class="hero">
       <div class="hero-card" data-open="${esc(r.id)}">
         <div class="hero-art">${cardArt(r, true)}</div>
         <div class="hero-shade"></div>
         <div class="hero-label"><span class="hero-suit">${suitOf(r)}</span>${esc(t('todaysPick'))}</div>
-        ${S.recipes.length > 1 ? `<button class="hero-skip" id="hero-skip" aria-label="${esc(t('showAnother'))}">${IC.shuffle}</button>` : ''}
+        ${ranked.length > 1 ? `<button class="hero-skip" id="hero-skip" aria-label="${esc(t('showAnother'))}">${IC.shuffle}</button>` : ''}
         <div class="hero-body">
           <h1>${esc(r.title)}</h1>
           <div class="hero-meta">${r.time ? `<span>${IC.clock}${esc(r.time)} ${esc(t('minutes'))}</span>` : ''}<span>${esc(t('lastCooked'))}: ${esc(relDays(last[r.id]))}</span></div>
@@ -519,7 +524,7 @@ function renderHome(view) {
         </div>
         <button class="hero-done" id="hero-done">${IC.check}<span>${esc(t('alreadyCompleted'))}</span></button>
       </div>
-    </section>
+    </section>` : `<section class="no-meal"><p>${esc(t('noMealsYet'))}</p><button class="btn primary" id="nm-add">${IC.plus}<span>${esc(t('addMeal'))}</span></button></section>`}
     <div class="home-search">${IC.search}<input id="home-q" type="search" placeholder="${esc(t('searchRecipes'))}" value="${esc(app.homeQuery)}" autocomplete="off"></div>
     <div id="home-rows"></div>`;
   const rowsEl = $('#home-rows');
@@ -535,6 +540,7 @@ function renderHome(view) {
   };
   drawRows();
   $('#home-q').oninput = e => { app.homeQuery = e.target.value; drawRows(); };
+  if (!r) { $('#nm-add').onclick = () => go('edit/new'); return; }
   $('.hero-card').onclick = e => { if (e.target.closest('button')) return; go('recipe/' + r.id); };
   $('#hero-done').onclick = e => { e.stopPropagation(); openComplete(r, Number(r.servings) || 1, () => render()); };
   const sk = $('#hero-skip');
@@ -759,6 +765,8 @@ function renderEditor(view, [id]) {
         <button class="txt-btn strong" id="ed-save">${esc(t('save'))}</button>
       </div>
       <div class="ed-body">
+        <div class="seg ed-kind" id="ed-kind"><button data-v="food" class="${!isOther(r) ? 'on' : ''}">${esc(t('kindFood'))}</button><button data-v="other" class="${isOther(r) ? 'on' : ''}">${esc(t('kindOther'))}</button></div>
+        <small class="help ed-kind-help" id="ed-kind-help">${esc(isOther(r) ? t('kindOtherHelp') : t('kindFoodHelp'))}</small>
         <div class="photo-pick" id="ed-photo">${r.image ? `<img src="${r.image}" alt="">` : `<span>${IC.camera}<em>${esc(t('addPhoto'))}</em></span>`}</div>
         <input type="file" id="ed-file" accept="image/*" hidden>
         ${r.image ? `<button class="link-btn danger center" id="ed-rmphoto">${esc(t('removePhoto'))}</button>` : ''}
@@ -781,6 +789,11 @@ function renderEditor(view, [id]) {
       </div>
     </div>`;
 
+  $$('#ed-kind button').forEach(b => b.onclick = () => {
+    if (b.dataset.v === 'other') r.kind = 'other'; else delete r.kind;
+    $$('#ed-kind button').forEach(x => x.classList.toggle('on', x === b)); bounce(b);
+    $('#ed-kind-help').textContent = isOther(r) ? t('kindOtherHelp') : t('kindFoodHelp'); dirty();
+  });
   // photo
   $('#ed-photo').onclick = () => $('#ed-file').click();
   $('#ed-file').onchange = async e => {
